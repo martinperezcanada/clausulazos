@@ -1,22 +1,50 @@
-/// One manager's accumulated debt under the league money rule (last place of a jornada owes 1,00€,
-/// penultimate 0,75€, antepenultimate 0,50€, summed over the jornadas played), from
-/// `GET /fantasy/debts`. `managerId`/`managerName` are LALIGA's own manager identity.
+/// One manager's accumulated debt under the league money rule, from `GET /fantasy/debts` (rule and
+/// tie handling in the backend's `league-debts.ts`). `managerId`/`managerName` are LALIGA's own manager
+/// identity. [departed] marks a manager who left the league: his amount is frozen and he is listed last.
 class FantasyDebt {
   const FantasyDebt({
     required this.managerId,
     required this.managerName,
     required this.debtCents,
+    this.departed = false,
   });
 
   final String managerId;
   final String managerName;
   final int debtCents;
+  final bool departed;
 
   factory FantasyDebt.fromJson(Map<String, dynamic> json) {
     return FantasyDebt(
       managerId: json['managerId']?.toString() ?? '',
       managerName: json['managerName']?.toString() ?? 'Manager',
       debtCents: (json['debtCents'] as num?)?.toInt() ?? 0,
+      departed: json['departed'] == true,
+    );
+  }
+}
+
+/// A manager who left the LALIGA league but still pays what he owed (`GET /fantasy/departed`).
+/// [appUserId] is his app account, when he had one, so Managers can grey that card out.
+class DepartedManager {
+  const DepartedManager({
+    required this.managerId,
+    required this.managerName,
+    required this.debtCents,
+    this.appUserId,
+  });
+
+  final String managerId;
+  final String managerName;
+  final int debtCents;
+  final String? appUserId;
+
+  factory DepartedManager.fromJson(Map<String, dynamic> json) {
+    return DepartedManager(
+      managerId: json['managerId']?.toString() ?? '',
+      managerName: json['managerName']?.toString() ?? 'Manager',
+      debtCents: (json['debtCents'] as num?)?.toInt() ?? 0,
+      appUserId: json['appUserId']?.toString(),
     );
   }
 }

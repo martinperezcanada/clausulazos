@@ -5,7 +5,7 @@ import '../../models/clause.dart';
 import '../../providers/clause_provider.dart';
 
 /// Records derived from our own clause history (`ClauseProvider.history`, already loaded for the whole
-/// app). Only aggregates computed from that data.
+/// app). Only aggregates computed from that data; records only count confirmed clausulazos.
 class RecordsTab extends StatelessWidget {
   const RecordsTab({super.key, this.header});
 
@@ -28,51 +28,27 @@ class RecordsTab extends StatelessWidget {
       );
     }
 
-    final withAmount = history.where((c) => c.amount != null).toList()
+    // Only confirmed clausulazos count for records: PENDING and AGREED movements aren't clausulazos.
+    final confirmed = history
+        .where((c) => c.classification == ClauseClassification.clause)
+        .toList();
+
+    final withAmount = confirmed.where((c) => c.amount != null).toList()
       ..sort((a, b) => b.amount!.compareTo(a.amount!));
 
-    // "El Verdugo": most clausulazos executed (fromUserId). "La Víctima": most received (toUserId). Both
-    // are plain tallies over the loaded history.
-    final executedByManager = <String, int>{};
-    final receivedByManager = <String, int>{};
-    for (final c in history
-        .where((c) => c.classification == ClauseClassification.clause)) {
-      executedByManager[c.fromUserId] =
-          (executedByManager[c.fromUserId] ?? 0) + 1;
-      receivedByManager[c.toUserId] = (receivedByManager[c.toUserId] ?? 0) + 1;
+    // Manager names by id, from both sides of every movement.
+    final names = <String, String>{};
+    for (final c in history) {
+      final from = c.fromUser?.name;
+      final to = c.toUser?.name;
+      if (from != null && from.isNotEmpty) names[c.fromUserId] = from;
+      if (to != null && to.isNotEmpty) names[c.toUserId] = to;
     }
 
-    String? topExecutorId;
-    var topExecutorCount = 0;
-    executedByManager.forEach((id, count) {
-      if (count > topExecutorCount) {
-        topExecutorId = id;
-        topExecutorCount = count;
-      }
-    });
-    final topExecutorName = topExecutorId == null
-        ? null
-        : history
-            .firstWhere((c) => c.fromUserId == topExecutorId,
-                orElse: () => history.first)
-            .fromUser
-            ?.name;
-
-    String? topVictimId;
-    var topVictimCount = 0;
-    receivedByManager.forEach((id, count) {
-      if (count > topVictimCount) {
-        topVictimId = id;
-        topVictimCount = count;
-      }
-    });
-    final topVictimName = topVictimId == null
-        ? null
-        : history
-            .firstWhere((c) => c.toUserId == topVictimId,
-                orElse: () => history.first)
-            .toUser
-            ?.name;
+    // "El Verdugo": most clausulazos executed (fromUserId). "La Víctima": most received (toUserId). Plain
+    // tallies over the confirmed ones; a tie shows every tied manager.
+    final executed = _leaders(confirmed.map((c) => c.fromUserId), names);
+    final received = _leaders(confirmed.map((c) => c.toUserId), names);
 
     if (history.isEmpty) {
       return ListView(
@@ -113,25 +89,25 @@ class RecordsTab extends StatelessWidget {
             icon: Icons.payments_outlined,
             title: 'Mayor clausulazo',
             value: '${withAmount.first.amount}€',
-            subtitle: withAmount.first.displayPlayerName,
+            subtitle: _biggestSubtitle(withAmount.first, names),
           ),
         if (withAmount.isNotEmpty) const SizedBox(height: 12),
-        if (topExecutorName != null)
+        if (executed != null)
           RecordCard(
             icon: Icons.bolt_rounded,
             title: 'El Verdugo',
-            value: '$topExecutorCount',
-            subtitle: '$topExecutorName · cláusulazos ejecutados',
+            value: '${executed.count}',
+            subtitle: '${executed.names} · cláusulazos ejecutados',
           ),
-        if (topExecutorName != null) const SizedBox(height: 12),
-        if (topVictimName != null)
+        if (executed != null) const SizedBox(height: 12),
+        if (received != null)
           RecordCard(
             icon: Icons.gps_fixed_rounded,
             title: 'La Víctima',
-            value: '$topVictimCount',
-            subtitle: '$topVictimName · cláusulazos sufridos',
+            value: '${received.count}',
+            subtitle: '${received.names} · cláusulazos sufridos',
           ),
-        if (topVictimName != null) const SizedBox(height: 12),
+        if (received != null) const SizedBox(height: 12),
         RecordCard(
           icon: Icons.history_rounded,
           title: 'Movimientos totales',
@@ -141,6 +117,38 @@ class RecordsTab extends StatelessWidget {
       ],
     );
   }
+}
+
+/// Who is on top of a tally and with how many; `null` when nobody has any.
+class _Leaders {
+  const _Leaders(this.count, this.names);
+  final int count;
+  final String names;
+}
+
+_Leaders? _leaders(Iterable<String> ids, Map<String, String> names) {
+  final counts = <String, int>{};
+  for (final id in ids) {
+    counts[id] = (counts[id] ?? 0) + 1;
+  }
+  if (counts.isEmpty) return null;
+  final top = counts.values.reduce((a, b) => a > b ? a : b);
+  final leaders = counts.entries
+      .where((e) => e.value == top)
+      .map((e) => names[e.key] ?? 'Manager')
+      .toList()
+    ..sort();
+  final joined = leaders.length == 1
+      ? leaders.first
+      : '${leaders.sublist(0, leaders.length - 1).join(', ')} y ${leaders.last}';
+  return _Leaders(top, joined);
+}
+
+String _biggestSubtitle(Clause clause, Map<String, String> names) {
+  final from = names[clause.fromUserId];
+  return from == null
+      ? clause.displayPlayerName
+      : '${clause.displayPlayerName} · $from';
 }
 
 class RecordCard extends StatelessWidget {

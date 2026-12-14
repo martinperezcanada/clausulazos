@@ -2,13 +2,16 @@ import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 import 'package:provider/provider.dart';
 import '../../core/theme/app_theme.dart';
+import '../../models/fantasy_debt.dart';
 import '../../models/user.dart';
 import '../../providers/admin_mode_provider.dart';
 import '../../providers/auth_provider.dart';
 import '../../providers/clause_provider.dart';
 import '../../providers/user_provider.dart';
+import '../../repositories/fantasy_repository.dart';
 import '../../widgets/app_snack_bar.dart';
 import '../../widgets/app_top_bar.dart';
+import '../../widgets/departed_manager_card.dart';
 import '../../widgets/filter_pill.dart';
 import '../../widgets/player_card.dart';
 
@@ -51,10 +54,26 @@ class _PlayersScreenState extends State<PlayersScreen> {
   String _query = '';
   _ManagerFilter _filter = _ManagerFilter.all;
 
+  // Managers who left the league (`GET /fantasy/departed`). Static so re-entering the screen shows them
+  // at once; refreshed on every visit and pull-to-refresh.
+  static List<DepartedManager> _departed = const [];
+
+  Future<void> _loadDeparted() async {
+    try {
+      final departed =
+          await context.read<FantasyRepository>().fetchDepartedManagers();
+      _departed = departed;
+      if (mounted) setState(() {});
+    } catch (_) {
+      // Best effort: without it the list just shows every account as usual.
+    }
+  }
+
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) {
+      _loadDeparted();
       context.read<UserProvider>().refreshAll();
       context.read<ClauseProvider>().loadHistory();
       // Harmless for non-admins: the route is AdminGuard-protected and this fails silently (see
@@ -109,7 +128,20 @@ class _PlayersScreenState extends State<PlayersScreen> {
         ? false
         : clauseProvider.history.any((c) => c.needsConfirmationFrom(myId));
 
-    final filtered = userProvider.players
+    // A departed manager's app account is replaced by his greyed-out card at the bottom of the list.
+    final departedUserIds =
+        _departed.map((d) => d.appUserId).whereType<String>().toSet();
+    final players = userProvider.players
+        .where((p) => !departedUserIds.contains(p.id))
+        .toList();
+    final departedShown = _filter == _ManagerFilter.all
+        ? _departed
+            .where((d) =>
+                _query.isEmpty || d.managerName.toLowerCase().contains(_query))
+            .toList()
+        : const <DepartedManager>[];
+
+    final filtered = players
         .where(_filter.matches)
         .where((p) => _query.isEmpty || p.name.toLowerCase().contains(_query))
         .toList();
@@ -117,7 +149,7 @@ class _PlayersScreenState extends State<PlayersScreen> {
     // Per-filter counts, shown in the count badge of each filter chip.
     final filterCounts = {
       for (final option in _ManagerFilter.values)
-        option: userProvider.players.where(option.matches).length,
+        option: players.where(option.matches).length,
     };
 
     return Scaffold(
@@ -126,6 +158,7 @@ class _PlayersScreenState extends State<PlayersScreen> {
         onRefresh: () => Future.wait([
           context.read<UserProvider>().refreshAll(),
           context.read<UserProvider>().loadPendingUsers(),
+          _loadDeparted(),
         ]),
         child: CustomScrollView(
           slivers: [
@@ -212,13 +245,13 @@ class _PlayersScreenState extends State<PlayersScreen> {
             ),
             if (userProvider.isLoading && userProvider.players.isEmpty)
               const SliverToBoxAdapter(child: _ManagersSkeleton())
-            else if (filtered.isEmpty)
+            else if (filtered.isEmpty && departedShown.isEmpty)
               SliverToBoxAdapter(
                 child: Padding(
                   padding: const EdgeInsets.fromLTRB(20, 60, 20, 20),
                   child: Center(
                     child: Text(
-                      userProvider.players.isEmpty
+                      players.isEmpty
                           ? 'Todavía no hay otros managers en la liga.'
                           : 'Ningún manager coincide con la búsqueda.',
                       style: const TextStyle(color: AppColors.textSecondary),
@@ -233,13 +266,17 @@ class _PlayersScreenState extends State<PlayersScreen> {
                   delegate: SliverChildBuilderDelegate(
                     (context, index) => Padding(
                       padding: EdgeInsets.only(top: index == 0 ? 0 : 12),
-                      child: PlayerCard(
-                        player: filtered[index],
-                        onTap: () =>
-                            context.push('/managers/${filtered[index].id}'),
-                      ),
+                      child: index < filtered.length
+                          ? PlayerCard(
+                              player: filtered[index],
+                              onTap: () => context
+                                  .push('/managers/${filtered[index].id}'),
+                            )
+                          : DepartedManagerCard(
+                              manager: departedShown[index - filtered.length],
+                            ),
                     ),
-                    childCount: filtered.length,
+                    childCount: filtered.length + departedShown.length,
                   ),
                 ),
               ),

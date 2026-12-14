@@ -25,7 +25,7 @@ class FantasyRepository {
     return FantasyDebtsSnapshot.fromJson(Map<String, dynamic>.from(data));
   }
 
-  /// Feeds the chart under "Tabla general" (`GET /fantasy/debts/history`), computed with the same scan and
+  /// Feeds the debt evolution chart (`GET /fantasy/debts/history`), computed with the same scan and
   /// rule as `fetchDebts()`.
   Future<FantasyDebtHistory> fetchDebtsHistory() async {
     final response = await _apiClient.dio.get('/fantasy/debts/history');
@@ -33,6 +33,17 @@ class FantasyRepository {
     if (data is! Map)
       return const FantasyDebtHistory(pendingWeeks: [], points: []);
     return FantasyDebtHistory.fromJson(Map<String, dynamic>.from(data));
+  }
+
+  /// Managers who left the league (`GET /fantasy/departed`). Cheap: static backend config.
+  Future<List<DepartedManager>> fetchDepartedManagers() async {
+    final response = await _apiClient.dio.get('/fantasy/departed');
+    final data = response.data;
+    if (data is! List) return const [];
+    return data
+        .whereType<Map>()
+        .map((e) => DepartedManager.fromJson(Map<String, dynamic>.from(e)))
+        .toList();
   }
 
   /// Status of the "Fantasy Sync" cron, from the backend's persisted `FantasySyncStatus` row.

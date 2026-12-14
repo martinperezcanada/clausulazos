@@ -102,12 +102,26 @@ export class FantasyController {
     }
   }
 
-  // Feeds the chart under "Tabla general" (see `FantasySyncService.getLeagueDebtHistory()`).
+  // Feeds the debt evolution chart (see `FantasySyncService.getLeagueDebtHistory()`).
   @UseGuards(JwtAuthGuard)
   @Get('debts/history')
   async debtsHistory() {
     try {
       return await this.fantasySyncService.getLeagueDebtHistory();
+    } catch (error) {
+      throw new InternalServerErrorException(
+        error instanceof Error ? error.message : 'Error desconocido',
+      );
+    }
+  }
+
+  // Managers who left the league; Managers greys their card out (see
+  // `FantasySyncService.getDepartedManagers()`).
+  @UseGuards(JwtAuthGuard)
+  @Get('departed')
+  async departed() {
+    try {
+      return await this.fantasySyncService.getDepartedManagers();
     } catch (error) {
       throw new InternalServerErrorException(
         error instanceof Error ? error.message : 'Error desconocido',

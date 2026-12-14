@@ -10,6 +10,7 @@ import '../../providers/clause_provider.dart';
 import '../../providers/user_provider.dart';
 import '../../repositories/fantasy_repository.dart';
 import '../../widgets/app_top_bar.dart';
+import '../../widgets/departed_skull.dart';
 import 'records_tab.dart';
 
 class StandingsScreen extends StatefulWidget {
@@ -155,7 +156,7 @@ class _StandingsScreenState extends State<StandingsScreen>
           ),
           RecordsTab(
             header: _debtHistoryPoints.isNotEmpty
-                ? _DebtHistoryChart(points: _debtHistoryPoints)
+                ? DebtHistoryChart(points: _debtHistoryPoints)
                 : null,
           ),
         ],
@@ -185,6 +186,9 @@ class _DebtsTab extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final showBanner = !isLoading && error == null && pendingWeeks.isNotEmpty;
+    // Managers who left the league go last, outside the ranking (the backend already sorts them last).
+    final active = debts.where((d) => !d.departed).toList();
+    final departed = debts.where((d) => d.departed).toList();
 
     return RefreshIndicator(
       onRefresh: onRetry,
@@ -238,49 +242,99 @@ class _DebtsTab extends StatelessWidget {
                             padding: const EdgeInsets.all(20),
                             children: [
                               for (var index = 0;
-                                  index < debts.length;
+                                  index < active.length;
                                   index++) ...[
                                 if (index > 0) const SizedBox(height: 10),
-                                Card(
-                                  child: Padding(
-                                    padding: const EdgeInsets.symmetric(
-                                        horizontal: 16, vertical: 14),
-                                    child: Row(
-                                      children: [
-                                        SizedBox(
-                                          width: 28,
-                                          child: Text(
-                                            '${index + 1}',
-                                            style: AppTextStyles.mono(
-                                                fontWeight: FontWeight.bold,
-                                                color: AppColors.textSecondary),
-                                          ),
-                                        ),
-                                        const SizedBox(width: 12),
-                                        Expanded(
-                                          child: Text(debts[index].managerName,
-                                              style: AppTextStyles.headline(
-                                                  fontSize: 16)),
-                                        ),
-                                        Text(
-                                          DebtFormatter.format(
-                                              debts[index].debtCents),
-                                          style: AppTextStyles.mono(
-                                            color: debts[index].debtCents > 0
-                                                ? AppColors.dangerRed
-                                                : AppColors.primaryGreen,
-                                            fontWeight: FontWeight.bold,
-                                          ),
-                                        ),
-                                      ],
-                                    ),
-                                  ),
-                                ),
+                                _DebtRow(
+                                    rank: index + 1, debt: active[index]),
+                              ],
+                              for (final debt in departed) ...[
+                                const SizedBox(height: 10),
+                                _DebtRow(debt: debt),
                               ],
                             ],
                           ),
           ),
         ],
+      ),
+    );
+  }
+}
+
+/// One row of "Tabla general". Without [rank] it is a manager who left the league: greyed out, with a
+/// skull instead of the position and his frozen amount.
+class _DebtRow extends StatelessWidget {
+  const _DebtRow({required this.debt, this.rank});
+
+  final FantasyDebt debt;
+  final int? rank;
+
+  @override
+  Widget build(BuildContext context) {
+    final departed = rank == null;
+    final amountColor = departed
+        ? AppColors.textSecondary
+        : debt.debtCents > 0
+            ? AppColors.dangerRed
+            : AppColors.primaryGreen;
+
+    return Card(
+      color: departed ? AppColors.background : null,
+      shape: departed
+          ? RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(8),
+              side: const BorderSide(color: AppColors.surfaceHighest),
+            )
+          : null,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+        child: Row(
+          children: [
+            SizedBox(
+              width: 28,
+              child: departed
+                  ? const DepartedSkull(size: 18)
+                  : Text(
+                      '$rank',
+                      style: AppTextStyles.mono(
+                          fontWeight: FontWeight.bold,
+                          color: AppColors.textSecondary),
+                    ),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    debt.managerName,
+                    overflow: TextOverflow.ellipsis,
+                    style: AppTextStyles.headline(
+                      fontSize: 16,
+                      color: departed ? AppColors.textSecondary : null,
+                    ),
+                  ),
+                  if (departed) ...[
+                    const SizedBox(height: 2),
+                    Text(
+                      'ABANDONÓ LA LIGA',
+                      style: AppTextStyles.mono(
+                              fontSize: 9,
+                              fontWeight: FontWeight.w700,
+                              color: AppColors.textSecondary)
+                          .copyWith(letterSpacing: 0.8),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+            Text(
+              DebtFormatter.format(debt.debtCents),
+              style: AppTextStyles.mono(
+                  color: amountColor, fontWeight: FontWeight.bold),
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -347,11 +401,12 @@ class _PendingWeeksBanner extends StatelessWidget {
 }
 
 /// One line per manager with the accumulated debt after each finished jornada (`GET
-/// /fantasy/debts/history`, same scan and rule as "Tabla general"). Shown as the header of "Récords y
+/// /fantasy/debts/history`, same calculation as "Tabla general"). Shown as the header of "Récords y
 /// hitos" (`RecordsTab.header`). Pending and future jornadas are absent from `points`, so the X axis
-/// only shows jornadas that contributed money.
-class _DebtHistoryChart extends StatelessWidget {
-  const _DebtHistoryChart({required this.points});
+/// only shows jornadas that contributed money. A manager who left the league is drawn as a grey dashed
+/// line, only where his amount is known.
+class DebtHistoryChart extends StatelessWidget {
+  const DebtHistoryChart({super.key, required this.points});
 
   final List<FantasyDebtHistoryPoint> points;
 
@@ -364,35 +419,73 @@ class _DebtHistoryChart extends StatelessWidget {
     Color(0xFFFF9F43),
     Color(0xFFFF6FB5),
     Color(0xFF2DD4BF),
+    Color(0xFF7C9CFF),
+    Color(0xFFA3E635),
+    Color(0xFFF87171),
+    Color(0xFFE2E8F0),
   ];
 
-  int _debtCentsAt(int pointIndex, String managerId) {
-    final managers = points[pointIndex].managers;
-    for (final m in managers) {
+  /// Y axis steps, in cents: the first one giving at most 4 grid lines is used, so labels are always
+  /// round amounts and never repeat.
+  static const _stepsCents = [25, 50, 100, 200, 250, 500, 1000, 2000, 2500, 5000, 10000];
+
+  /// Every manager that appears in any point (the roster can change between jornadas): active ones in
+  /// their first-seen order, departed ones last.
+  List<FantasyDebt> _managers() {
+    final seen = <String, FantasyDebt>{};
+    for (final p in points) {
+      for (final m in p.managers) {
+        seen.putIfAbsent(m.managerId, () => m);
+      }
+    }
+    final all = seen.values.toList();
+    return [
+      ...all.where((m) => !m.departed),
+      ...all.where((m) => m.departed),
+    ];
+  }
+
+  int? _debtCentsAt(int pointIndex, String managerId) {
+    for (final m in points[pointIndex].managers) {
       if (m.managerId == managerId) return m.debtCents;
     }
-    return 0;
+    return null;
   }
+
+  static String _axisEuros(int cents) => cents % 100 == 0
+      ? '${cents ~/ 100}€'
+      : '${(cents / 100).toStringAsFixed(2).replaceAll('.', ',')}€';
 
   @override
   Widget build(BuildContext context) {
-    // Every point carries the full manager roster (see `FantasySyncService.getLeagueDebtHistory()`), so
-    // the first one gives a stable order for the legend and colors.
-    final managers = points.first.managers;
+    final managers = _managers();
+    Color colorOf(int mi) => managers[mi].departed
+        ? AppColors.textSecondary
+        : _palette[mi % _palette.length];
 
     final maxDebtCents = points
         .expand((p) => p.managers)
         .map((m) => m.debtCents)
         .fold<int>(0, (a, b) => a > b ? a : b);
-    final maxY = ((maxDebtCents <= 0 ? 100 : maxDebtCents) / 100.0) * 1.2;
-    final yInterval = maxY / 4;
+    final stepCents = _stepsCents.firstWhere(
+      (s) => s * 4 >= maxDebtCents,
+      orElse: () => ((maxDebtCents / 4 / 10000).ceil()) * 10000,
+    );
+    final maxCents =
+        maxDebtCents <= 0 ? stepCents : (maxDebtCents / stepCents).ceil() * stepCents;
+    final maxY = maxCents / 100.0;
+    final yInterval = stepCents / 100.0;
+
+    // Keep at most ~8 jornada labels so they never overlap.
+    final xLabelEvery = (points.length / 8).ceil().clamp(1, 1000);
+    final maxX = points.length == 1 ? 1.0 : (points.length - 1).toDouble();
 
     return Container(
       width: double.infinity,
       padding: const EdgeInsets.fromLTRB(8, 16, 16, 16),
       decoration: BoxDecoration(
         color: AppColors.surface,
-        borderRadius: BorderRadius.circular(12),
+        borderRadius: BorderRadius.circular(8),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -406,8 +499,11 @@ class _DebtHistoryChart extends StatelessWidget {
             height: 200,
             child: LineChart(
               LineChartData(
+                minX: 0,
+                maxX: maxX,
                 minY: 0,
                 maxY: maxY,
+                clipData: const FlClipData.all(),
                 gridData: FlGridData(
                   drawVerticalLine: false,
                   horizontalInterval: yInterval,
@@ -423,13 +519,19 @@ class _DebtHistoryChart extends StatelessWidget {
                   leftTitles: AxisTitles(
                     sideTitles: SideTitles(
                       showTitles: true,
-                      reservedSize: 36,
+                      reservedSize: 40,
                       interval: yInterval,
-                      getTitlesWidget: (value, meta) => Text(
-                        '${value.toStringAsFixed(0)}€',
-                        style: AppTextStyles.mono(
-                            fontSize: 9, color: AppColors.textSecondary),
-                      ),
+                      getTitlesWidget: (value, meta) {
+                        final cents = (value * 100).round();
+                        if (cents % stepCents != 0) {
+                          return const SizedBox.shrink();
+                        }
+                        return Text(
+                          _axisEuros(cents),
+                          style: AppTextStyles.mono(
+                              fontSize: 9, color: AppColors.textSecondary),
+                        );
+                      },
                     ),
                   ),
                   bottomTitles: AxisTitles(
@@ -439,7 +541,10 @@ class _DebtHistoryChart extends StatelessWidget {
                       interval: 1,
                       getTitlesWidget: (value, meta) {
                         final i = value.round();
-                        if (i < 0 || i >= points.length) {
+                        if ((value - i).abs() > 0.001 ||
+                            i < 0 ||
+                            i >= points.length ||
+                            (i % xLabelEvery != 0 && i != points.length - 1)) {
                           return const SizedBox.shrink();
                         }
                         return Padding(
@@ -455,14 +560,19 @@ class _DebtHistoryChart extends StatelessWidget {
                 lineTouchData: LineTouchData(
                   touchTooltipData: LineTouchTooltipData(
                     getTooltipColor: (_) => AppColors.surfaceElevated,
+                    fitInsideHorizontally: true,
+                    fitInsideVertically: true,
                     getTooltipItems: (spots) => spots.map((s) {
                       final manager = managers[s.barIndex];
+                      final name = manager.departed
+                          ? '${manager.managerName} (abandonó)'
+                          : manager.managerName;
                       return LineTooltipItem(
-                        '${manager.managerName}\n${DebtFormatter.format(s.y.round() * 100)}',
+                        '$name\n${DebtFormatter.format((s.y * 100).round())}',
                         AppTextStyles.mono(
                           fontSize: 11,
                           fontWeight: FontWeight.w700,
-                          color: _palette[s.barIndex % _palette.length],
+                          color: colorOf(s.barIndex),
                         ),
                       );
                     }).toList(),
@@ -473,13 +583,17 @@ class _DebtHistoryChart extends StatelessWidget {
                     LineChartBarData(
                       spots: [
                         for (var pi = 0; pi < points.length; pi++)
-                          FlSpot(pi.toDouble(),
-                              _debtCentsAt(pi, managers[mi].managerId) / 100.0),
+                          switch (_debtCentsAt(pi, managers[mi].managerId)) {
+                            null => FlSpot.nullSpot,
+                            final cents => FlSpot(pi.toDouble(), cents / 100.0),
+                          },
                       ],
                       isCurved: false,
-                      color: _palette[mi % _palette.length],
-                      barWidth: 2,
+                      color: colorOf(mi),
+                      barWidth: managers[mi].departed ? 1.5 : 2,
+                      dashArray: managers[mi].departed ? const [4, 4] : null,
                       dotData: FlDotData(
+                        show: points.length <= 20,
                         getDotPainter: (spot, percent, bar, index) =>
                             FlDotCirclePainter(
                                 radius: 2.5,
@@ -503,13 +617,15 @@ class _DebtHistoryChart extends StatelessWidget {
                   Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      Container(
-                        width: 8,
-                        height: 8,
-                        decoration: BoxDecoration(
-                            shape: BoxShape.circle,
-                            color: _palette[mi % _palette.length]),
-                      ),
+                      if (managers[mi].departed)
+                        const DepartedSkull(size: 11)
+                      else
+                        Container(
+                          width: 8,
+                          height: 8,
+                          decoration: BoxDecoration(
+                              shape: BoxShape.circle, color: colorOf(mi)),
+                        ),
                       const SizedBox(width: 6),
                       Text(
                         managers[mi].managerName,

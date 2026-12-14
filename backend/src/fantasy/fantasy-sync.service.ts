@@ -8,6 +8,14 @@ import {
 import { PrismaService } from '../prisma/prisma.service';
 import { computeExpiresAt } from '../clauses/clauses.constants';
 import { FantasyAuthService } from './fantasy-auth.service';
+import {
+  buildDebtTimeline,
+  departedIdOf,
+  DEPARTED_MANAGERS,
+  FROZEN_WEEKS,
+  managerIdOf,
+  normalizeName,
+} from './league-debts';
 @Injectable()
 export class FantasySyncService {
   // How far apart (either way) a hand-registered clausulazo and its LALIGA movement may be to be
@@ -652,32 +660,6 @@ private async getPlayerDetails(
     };
   }
 
-  // League money rule: last place of a finished jornada owes 1,00€, penultimate 0,75€,
-  // antepenultimate 0,50€. Uses LALIGA's own `position`, so a tie pays every tied manager (`.filter`,
-  // not `.find`).
-  private static computeWeekPayouts(
-    rows: any[],
-  ): Array<{ managerId: string; cents: number }> {
-    const total = rows.length;
-    const rules: Array<{ position: number; cents: number }> = [
-      { position: total, cents: 100 },
-      { position: total - 1, cents: 75 },
-      { position: total - 2, cents: 50 },
-    ];
-
-    const payouts: Array<{ managerId: string; cents: number }> = [];
-    for (const { position, cents } of rules) {
-      if (position < 1) continue;
-      for (const row of rows.filter((r) => r?.position === position)) {
-        const managerId = String(
-          row?.team?.manager?.id ?? row?.team?.managerId ?? '',
-        );
-        if (managerId) payouts.push({ managerId, cents });
-      }
-    }
-    return payouts;
-  }
-
   // Single scan of the jornada-by-jornada data, shared by `getLeagueDebts()` and
   // `getLeagueDebtHistory()` so both are built from the same facts. Each jornada is evaluated on its
   // own calendar (`fetchWeekCalendar`/`isWeekFinished`) and they are not assumed to be consecutive: a
@@ -720,9 +702,7 @@ private async getPlayerDetails(
       // up with 0,00€.
       if (rows) {
         for (const row of rows) {
-          const managerId = String(
-            row?.team?.manager?.id ?? row?.team?.managerId ?? '',
-          );
+          const managerId = managerIdOf(row);
           if (!managerId) continue;
           const managerName =
             row?.team?.manager?.managerName ?? row?.team?.teamName ?? 'Manager';
@@ -747,66 +727,71 @@ private async getPlayerDetails(
     return { weeksEvaluated, pendingWeeks, finishedWeeks, managers };
   }
 
+  // "Tabla general": current debt per manager. Money rule, tie handling and departed managers in
+  // `league-debts.ts` (`buildDebtTimeline`).
   async getLeagueDebts() {
     const token = await this.fantasyAuthService.getAccessToken();
     const headers = this.authHeaders(token);
     const { weeksEvaluated, pendingWeeks, finishedWeeks, managers } =
       await this.scanFinishedWeeks(headers);
 
-    const debts = new Map<
-      string,
-      { managerId: string; managerName: string; debtCents: number }
-    >();
-    for (const m of managers.values()) {
-      debts.set(m.managerId, { ...m, debtCents: 0 });
-    }
-
-    for (const { rows } of finishedWeeks) {
-      for (const { managerId, cents } of FantasySyncService.computeWeekPayouts(
-        rows,
-      )) {
-        const entry = debts.get(managerId);
-        if (entry) entry.debtCents += cents;
-      }
-    }
-
-    const managersOut = Array.from(debts.values()).sort((a, b) => {
-      if (b.debtCents !== a.debtCents) return b.debtCents - a.debtCents;
-      return a.managerName.localeCompare(b.managerName);
+    const { totals, unmatchedFrozenKeys } = buildDebtTimeline({
+      finishedWeeks,
+      managers,
+      departed: DEPARTED_MANAGERS,
+      frozenWeeks: FROZEN_WEEKS,
     });
+    if (unmatchedFrozenKeys.length > 0) {
+      // A name in FROZEN_WEEKS that LALIGA doesn't know: that manager would restart from 0,00€.
+      console.warn(
+        `[league-debts] Sin coincidencia en LALIGA para: ${unmatchedFrozenKeys.join(', ')}`,
+      );
+    }
 
-    return { weeksEvaluated, pendingWeeks, managers: managersOut };
+    return { weeksEvaluated, pendingWeeks, managers: totals };
   }
 
-  // Feeds the "Tabla general" chart: accumulated debt per manager after each finished jornada, using
-  // the same scan and payout rule as `getLeagueDebts()` so the last point matches the table. Pending
-  // and future jornadas don't appear at all.
+  // Feeds the "Evolución por jornada" chart: accumulated debt per manager after each finished jornada,
+  // from the same scan and `buildDebtTimeline` as `getLeagueDebts()`, so the last point matches the
+  // table. Pending and future jornadas don't appear at all.
   async getLeagueDebtHistory() {
     const token = await this.fantasyAuthService.getAccessToken();
     const headers = this.authHeaders(token);
     const { pendingWeeks, finishedWeeks, managers } =
       await this.scanFinishedWeeks(headers);
 
-    const cumulative = new Map<string, number>();
-    for (const m of managers.values()) cumulative.set(m.managerId, 0);
-
-    const points = finishedWeeks.map(({ week, rows }) => {
-      for (const { managerId, cents } of FantasySyncService.computeWeekPayouts(
-        rows,
-      )) {
-        cumulative.set(managerId, (cumulative.get(managerId) ?? 0) + cents);
-      }
-      return {
-        week,
-        managers: Array.from(managers.values()).map((m) => ({
-          managerId: m.managerId,
-          managerName: m.managerName,
-          debtCents: cumulative.get(m.managerId) ?? 0,
-        })),
-      };
+    const { points } = buildDebtTimeline({
+      finishedWeeks,
+      managers,
+      departed: DEPARTED_MANAGERS,
+      frozenWeeks: FROZEN_WEEKS,
     });
 
     return { pendingWeeks, points };
+  }
+
+  // Managers who left the LALIGA league (`DEPARTED_MANAGERS`), with the app account linked to each one
+  // when there is one, so Managers can grey that card out. Static config plus one query: cheap.
+  async getDepartedManagers() {
+    if (DEPARTED_MANAGERS.length === 0) return [];
+    const users = await this.prisma.user.findMany({
+      select: { id: true, name: true, laligaUserId: true },
+    });
+    return DEPARTED_MANAGERS.map((d) => {
+      // App account: by LALIGA id when known, otherwise by name.
+      const user = d.managerId
+        ? users.find((u) => u.laligaUserId === d.managerId)
+        : users.find(
+            (u) => normalizeName(u.name) === normalizeName(d.managerName),
+          );
+      return {
+        managerId: departedIdOf(d),
+        managerName: d.managerName,
+        debtCents: d.debtCents,
+        lastWeek: d.lastWeek,
+        appUserId: user?.id ?? null,
+      };
+    });
   }
 
   async linkUserToLaliga(userId: string, laligaUserId: string) {
