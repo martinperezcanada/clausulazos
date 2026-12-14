@@ -245,12 +245,12 @@ class _DebtsTab extends StatelessWidget {
                                   index < active.length;
                                   index++) ...[
                                 if (index > 0) const SizedBox(height: 10),
-                                _DebtRow(
+                                DebtRow(
                                     rank: index + 1, debt: active[index]),
                               ],
                               for (final debt in departed) ...[
                                 const SizedBox(height: 10),
-                                _DebtRow(debt: debt),
+                                DebtRow(debt: debt),
                               ],
                             ],
                           ),
@@ -263,8 +263,8 @@ class _DebtsTab extends StatelessWidget {
 
 /// One row of "Tabla general". Without [rank] it is a manager who left the league: greyed out, with a
 /// skull instead of the position and his frozen amount.
-class _DebtRow extends StatelessWidget {
-  const _DebtRow({required this.debt, this.rank});
+class DebtRow extends StatelessWidget {
+  const DebtRow({super.key, required this.debt, this.rank});
 
   final FantasyDebt debt;
   final int? rank;
@@ -273,17 +273,17 @@ class _DebtRow extends StatelessWidget {
   Widget build(BuildContext context) {
     final departed = rank == null;
     final amountColor = departed
-        ? AppColors.textSecondary
+        ? DepartedStyle.text
         : debt.debtCents > 0
             ? AppColors.dangerRed
             : AppColors.primaryGreen;
 
     return Card(
-      color: departed ? AppColors.background : null,
+      color: departed ? DepartedStyle.background : null,
       shape: departed
           ? RoundedRectangleBorder(
               borderRadius: BorderRadius.circular(8),
-              side: const BorderSide(color: AppColors.surfaceHighest),
+              side: const BorderSide(color: DepartedStyle.border),
             )
           : null,
       child: Padding(
@@ -293,7 +293,7 @@ class _DebtRow extends StatelessWidget {
             SizedBox(
               width: 28,
               child: departed
-                  ? const DepartedSkull(size: 18)
+                  ? const DepartedSkull(size: 22)
                   : Text(
                       '$rank',
                       style: AppTextStyles.mono(
@@ -311,7 +311,7 @@ class _DebtRow extends StatelessWidget {
                     overflow: TextOverflow.ellipsis,
                     style: AppTextStyles.headline(
                       fontSize: 16,
-                      color: departed ? AppColors.textSecondary : null,
+                      color: departed ? DepartedStyle.text : null,
                     ),
                   ),
                   if (departed) ...[
@@ -321,7 +321,7 @@ class _DebtRow extends StatelessWidget {
                       style: AppTextStyles.mono(
                               fontSize: 9,
                               fontWeight: FontWeight.w700,
-                              color: AppColors.textSecondary)
+                              color: DepartedStyle.mutedText)
                           .copyWith(letterSpacing: 0.8),
                     ),
                   ],
@@ -460,7 +460,7 @@ class DebtHistoryChart extends StatelessWidget {
   Widget build(BuildContext context) {
     final managers = _managers();
     Color colorOf(int mi) => managers[mi].departed
-        ? AppColors.textSecondary
+        ? DepartedStyle.text
         : _palette[mi % _palette.length];
 
     final maxDebtCents = points

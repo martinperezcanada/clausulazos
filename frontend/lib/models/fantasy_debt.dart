@@ -32,6 +32,7 @@ class DepartedManager {
     required this.managerName,
     required this.debtCents,
     this.appUserId,
+    this.appUserName,
   });
 
   final String managerId;
@@ -39,12 +40,16 @@ class DepartedManager {
   final int debtCents;
   final String? appUserId;
 
+  /// Name of his app account (e.g. "Lorro" for LALIGA's "ElMeroRuco"), when he had one.
+  final String? appUserName;
+
   factory DepartedManager.fromJson(Map<String, dynamic> json) {
     return DepartedManager(
       managerId: json['managerId']?.toString() ?? '',
       managerName: json['managerName']?.toString() ?? 'Manager',
       debtCents: (json['debtCents'] as num?)?.toInt() ?? 0,
       appUserId: json['appUserId']?.toString(),
+      appUserName: json['appUserName']?.toString(),
     );
   }
 }

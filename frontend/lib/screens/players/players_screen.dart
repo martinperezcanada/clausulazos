@@ -137,7 +137,9 @@ class _PlayersScreenState extends State<PlayersScreen> {
     final departedShown = _filter == _ManagerFilter.all
         ? _departed
             .where((d) =>
-                _query.isEmpty || d.managerName.toLowerCase().contains(_query))
+                _query.isEmpty ||
+                d.managerName.toLowerCase().contains(_query) ||
+                (d.appUserName?.toLowerCase().contains(_query) ?? false))
             .toList()
         : const <DepartedManager>[];
 

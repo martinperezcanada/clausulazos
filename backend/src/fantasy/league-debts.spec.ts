@@ -1,5 +1,6 @@
 import {
   buildDebtTimeline,
+  reconstructDepartedWeeks,
   computeWeekPayouts,
   DepartedManager,
   FROZEN_WEEKS,
@@ -25,7 +26,7 @@ const totalsById = (totals: Array<{ managerId: string; debtCents: number }>) =>
 describe('league debts', () => {
   it('real league config: ElMeroRuco left after J15 owing 12,00€ and J15 is frozen', () => {
     expect(DEPARTED_MANAGERS).toEqual([
-      { managerName: 'ElMeroRuco', debtCents: 1200, lastWeek: 15 },
+      { managerName: 'ElMeroRuco', appUserName: 'Lorro', debtCents: 1200, lastWeek: 15 },
     ]);
     expect(FROZEN_WEEKS).toHaveLength(1);
     expect(FROZEN_WEEKS[0].week).toBe(15);
@@ -183,5 +184,93 @@ describe('league debts', () => {
     });
     expect(totalsById(totals)).toEqual({ a: 0, b: 50, x: 1200 });
     expect(totals.filter((t) => t.managerId === 'x')).toHaveLength(1);
+  });
+
+  describe('rebuilding the jornada history after a departure', () => {
+    // Deterministic pseudo-random standings for 7 managers over 15 jornadas.
+    const ids = ['m1', 'm2', 'm3', 'm4', 'm5', 'm6', 'x'];
+    let seed = 7;
+    const rand = () => {
+      seed = (seed * 1103515245 + 12345) % 2147483648;
+      return seed / 2147483648;
+    };
+    const original = Array.from({ length: 15 }, (_, w) => {
+      const order = [...ids].sort(() => rand() - 0.5);
+      return { week: w + 1, rows: order.map((id, i) => row(id, i + 1)) };
+    });
+    // What the real league owed after J15, with "x" in it.
+    const truth = buildDebtTimeline({
+      finishedWeeks: original,
+      managers: roster(...ids),
+    });
+    const frozenTable = Object.fromEntries(truth.totals.map((t) => [t.managerId, t.debtCents]));
+
+    it('without a hole in the positions, finds a history that ends exactly at the frozen table', () => {
+      // LALIGA now: "x" removed and the rest renumbered 1..6.
+      const altered = original.map(({ week, rows }) => ({
+        week,
+        rows: rows
+          .filter((r) => r.team.manager.id !== 'x')
+          .map((r, i) => row(r.team.manager.id, i + 1)),
+      }));
+      const departed = [{ managerId: 'x', managerName: 'x', debtCents: frozenTable.x, lastWeek: 15 }];
+      const result = buildDebtTimeline({
+        finishedWeeks: altered,
+        managers: roster('m1', 'm2', 'm3', 'm4', 'm5', 'm6'),
+        departed,
+        frozenWeeks: [{ week: 15, debtCents: frozenTable }],
+      });
+
+      expect(result.historyRebuilt).toBe(true);
+      expect(result.points.map((p) => p.week)).toEqual(original.map((w) => w.week));
+      expect(totalsById(result.totals)).toEqual(frozenTable);
+      // Every manager has a line that grows over time, not a single frozen point.
+      const xLine = result.points.map((p) => p.managers.find((m) => m.managerId === 'x')!.debtCents);
+      expect(xLine[xLine.length - 1]).toBe(frozenTable.x);
+      expect(new Set(xLine).size).toBeGreaterThan(1);
+    });
+
+    it('with a hole in the positions, puts him back exactly where he was', () => {
+      const withHole = original.map(({ week, rows }) => ({
+        week,
+        rows: rows.filter((r) => r.team.manager.id !== 'x'),
+      }));
+      const rebuilt = reconstructDepartedWeeks({
+        weeks: withHole,
+        departedId: 'x',
+        departedName: 'x',
+        departedLaligaIds: new Set(),
+        targets: new Map(Object.entries(frozenTable)),
+        ruleForWeek: () => PAYOUT_RULE_ORIGINAL,
+      });
+      expect(rebuilt).not.toBeNull();
+      rebuilt!.forEach(({ rows }, w) => {
+        const was = original[w].rows.find((r) => r.team.manager.id === 'x')!.position;
+        expect(rows.find((r: any) => r.team.manager.id === 'x').position).toBe(was);
+      });
+    });
+
+    it('returns null when no history can produce the frozen table', () => {
+      const rebuilt = reconstructDepartedWeeks({
+        weeks: [{ week: 1, rows: [row('a', 1), row('b', 2)] }],
+        departedId: 'x',
+        departedName: 'x',
+        departedLaligaIds: new Set(),
+        targets: new Map([['a', 0], ['b', 0], ['x', 5000]]),
+        ruleForWeek: () => PAYOUT_RULE_ORIGINAL,
+      });
+      expect(rebuilt).toBeNull();
+    });
+
+    it('falls back to the frozen table when the history cannot be rebuilt', () => {
+      const result = buildDebtTimeline({
+        finishedWeeks: [{ week: 15, rows: [row('a', 1), row('b', 2)] }],
+        managers: roster('a', 'b'),
+        departed: [{ managerName: 'Ex', debtCents: 1200, lastWeek: 15 }],
+        frozenWeeks: [{ week: 15, debtCents: { a: 9999, b: 0, Ex: 1200 } }],
+      });
+      expect(result.historyRebuilt).toBe(false);
+      expect(totalsById(result.totals)).toEqual({ a: 9999, b: 0, 'departed:ex': 1200 });
+    });
   });
 });

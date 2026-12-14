@@ -760,12 +760,18 @@ private async getPlayerDetails(
     const { pendingWeeks, finishedWeeks, managers } =
       await this.scanFinishedWeeks(headers);
 
-    const { points } = buildDebtTimeline({
+    const { points, historyRebuilt } = buildDebtTimeline({
       finishedWeeks,
       managers,
       departed: DEPARTED_MANAGERS,
       frozenWeeks: FROZEN_WEEKS,
     });
+
+    if (FROZEN_WEEKS.length > 0 && !historyRebuilt) {
+      console.warn(
+        '[league-debts] No se pudo reconstruir la evolución hasta la jornada congelada; se muestra solo la tabla congelada',
+      );
+    }
 
     return { pendingWeeks, points };
   }
@@ -778,18 +784,20 @@ private async getPlayerDetails(
       select: { id: true, name: true, laligaUserId: true },
     });
     return DEPARTED_MANAGERS.map((d) => {
-      // App account: by LALIGA id when known, otherwise by name.
-      const user = d.managerId
-        ? users.find((u) => u.laligaUserId === d.managerId)
-        : users.find(
-            (u) => normalizeName(u.name) === normalizeName(d.managerName),
-          );
+      // App account: by LALIGA id when known, otherwise by its app name (or his LALIGA name).
+      const appName = normalizeName(d.appUserName ?? d.managerName);
+      const user =
+        (d.managerId
+          ? users.find((u) => u.laligaUserId === d.managerId)
+          : undefined) ??
+        users.find((u) => normalizeName(u.name) === appName);
       return {
         managerId: departedIdOf(d),
         managerName: d.managerName,
         debtCents: d.debtCents,
         lastWeek: d.lastWeek,
         appUserId: user?.id ?? null,
+        appUserName: user?.name ?? null,
       };
     });
   }

@@ -14,14 +14,14 @@ class DepartedManagerCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Semantics(
-      label: '${manager.managerName}, abandonó la liga',
+      label: '${manager.appUserName ?? manager.managerName}, abandonó la liga',
       enabled: false,
       child: Container(
         padding: const EdgeInsets.all(14),
         decoration: BoxDecoration(
-          color: AppColors.background,
+          color: DepartedStyle.background,
           borderRadius: BorderRadius.circular(12),
-          border: Border.all(color: AppColors.surfaceHighest),
+          border: Border.all(color: DepartedStyle.border),
         ),
         child: Row(
           children: [
@@ -30,10 +30,10 @@ class DepartedManagerCard extends StatelessWidget {
               height: 44,
               alignment: Alignment.center,
               decoration: BoxDecoration(
-                color: AppColors.surface,
+                color: DepartedStyle.border,
                 borderRadius: BorderRadius.circular(8),
               ),
-              child: const DepartedSkull(size: 22),
+              child: const DepartedSkull(size: 28),
             ),
             const SizedBox(width: 14),
             Expanded(
@@ -41,18 +41,22 @@ class DepartedManagerCard extends StatelessWidget {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    manager.managerName,
+                    manager.appUserName ?? manager.managerName,
                     overflow: TextOverflow.ellipsis,
                     style: AppTextStyles.headline(
-                        fontSize: 16, color: AppColors.textSecondary),
+                        fontSize: 16, color: DepartedStyle.text),
                   ),
                   const SizedBox(height: 3),
                   Text(
-                    'ABANDONÓ LA LIGA',
+                    manager.appUserName != null &&
+                            manager.appUserName != manager.managerName
+                        ? 'ABANDONÓ LA LIGA · ${manager.managerName}'
+                        : 'ABANDONÓ LA LIGA',
+                    overflow: TextOverflow.ellipsis,
                     style: AppTextStyles.mono(
                             fontSize: 10,
                             fontWeight: FontWeight.w700,
-                            color: AppColors.textSecondary)
+                            color: DepartedStyle.mutedText)
                         .copyWith(letterSpacing: 0.6),
                   ),
                 ],
@@ -65,7 +69,7 @@ class DepartedManagerCard extends StatelessWidget {
                 Text(
                   'DEBE',
                   style: AppTextStyles.mono(
-                          fontSize: 9, color: AppColors.textSecondary)
+                          fontSize: 9, color: DepartedStyle.mutedText)
                       .copyWith(letterSpacing: 0.6),
                 ),
                 const SizedBox(height: 2),
@@ -74,7 +78,7 @@ class DepartedManagerCard extends StatelessWidget {
                   style: AppTextStyles.mono(
                       fontSize: 13,
                       fontWeight: FontWeight.w700,
-                      color: AppColors.textSecondary),
+                      color: DepartedStyle.text),
                 ),
               ],
             ),
