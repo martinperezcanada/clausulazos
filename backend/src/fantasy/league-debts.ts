@@ -45,7 +45,7 @@ export const FROZEN_WEEKS: FrozenWeek[] = [
       JoseOC7: 300,
       'martinillo illo': 275,
       espiinosa_20: 200,
-      alexjl_15: 50,
+      alexj_15: 50,
     },
   },
 ];
@@ -73,8 +73,63 @@ export function managerIdOf(row: any): string {
   return String(row?.team?.manager?.id ?? row?.team?.managerId ?? '');
 }
 
+// Case, accents, spaces and symbols are ignored, so "alexj_15", "AlexJ 15" and "alexj-15" match.
 export function normalizeName(name: string): string {
-  return name.trim().toLowerCase();
+  return name
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]/g, '');
+}
+
+/**
+ * Rewrites the frozen tables with LALIGA manager ids as keys. Each key is matched by id, then by name;
+ * if exactly one key and exactly one LALIGA manager are left unmatched, they are paired (the table and
+ * LALIGA describe the same league, so the leftover can only be him). `unmatched` lists keys still
+ * without a manager; `paired` the keys that were matched by elimination.
+ */
+export function resolveFrozenWeeks(
+  frozenWeeks: FrozenWeek[],
+  active: Array<{ managerId: string; managerName: string }>,
+  departed: DepartedManager[],
+): { weeks: FrozenWeek[]; unmatched: string[]; paired: string[] } {
+  const keys = Array.from(new Set(frozenWeeks.flatMap((f) => Object.keys(f.debtCents))));
+  const keyToId = new Map<string, string>();
+  const usedIds = new Set<string>();
+
+  for (const key of keys) {
+    const d = departed.find(
+      (x) => x.managerId === key || normalizeName(x.managerName) === normalizeName(key),
+    );
+    if (d) {
+      keyToId.set(key, departedIdOf(d));
+      continue;
+    }
+    const m =
+      active.find((x) => x.managerId === key) ??
+      active.find((x) => normalizeName(x.managerName) === normalizeName(key));
+    if (m && !usedIds.has(m.managerId)) {
+      keyToId.set(key, m.managerId);
+      usedIds.add(m.managerId);
+    }
+  }
+
+  const leftKeys = keys.filter((k) => !keyToId.has(k));
+  const leftManagers = active.filter((m) => !usedIds.has(m.managerId));
+  const paired: string[] = [];
+  if (leftKeys.length === 1 && leftManagers.length === 1) {
+    keyToId.set(leftKeys[0], leftManagers[0].managerId);
+    paired.push(leftKeys[0]);
+  }
+
+  const weeks = frozenWeeks.map((f) => {
+    const debtCents: Record<string, number> = {};
+    for (const [key, cents] of Object.entries(f.debtCents)) {
+      debtCents[keyToId.get(key) ?? key] = cents;
+    }
+    return { week: f.week, debtCents };
+  });
+  return { weeks, unmatched: keys.filter((k) => !keyToId.has(k)), paired };
 }
 
 /** Stable id for a departed manager: his LALIGA id, or one derived from his name. */
@@ -177,23 +232,38 @@ export function reconstructDepartedWeeks(input: {
       const n = rows.length;
       const positions = rows.map((r) => Number(r?.position) || 0);
       const maxPosition = Math.max(0, ...positions);
-      const hasHole = maxPosition > n;
-      const taken = new Set(positions);
-      const hole = hasHole
-        ? Array.from({ length: maxPosition }, (_, i) => i + 1).find((p) => !taken.has(p))
-        : undefined;
-      const slots = hole !== undefined ? [hole] : Array.from({ length: n + 1 }, (_, i) => i + 1);
-      candidates = slots.map((slot) => [
-        ...rows.map((r) =>
-          hole === undefined && Number(r?.position) >= slot
-            ? { ...r, position: Number(r.position) + 1 }
-            : r,
-        ),
-        {
-          position: slot,
-          team: { manager: { id: input.departedId, managerName: input.departedName } },
-        },
-      ]);
+      const him = (position: number) => ({
+        position,
+        team: { manager: { id: input.departedId, managerName: input.departedName } },
+      });
+      candidates = [];
+      if (maxPosition > n) {
+        // LALIGA kept the old positions and left his one empty: try every empty position (some may
+        // just be the gap after a tie), without moving anyone.
+        const taken = new Set(positions);
+        for (let p = 1; p <= maxPosition + 1; p++) {
+          if (!taken.has(p)) candidates.push([...rows, him(p)]);
+        }
+      } else {
+        // LALIGA renumbered without him: he could have been at any position (everyone from there down
+        // moves one place) or tied with any existing position (only those below move).
+        for (let p = 1; p <= n + 1; p++) {
+          candidates.push([
+            ...rows.map((r) =>
+              Number(r?.position) >= p ? { ...r, position: Number(r.position) + 1 } : r,
+            ),
+            him(p),
+          ]);
+        }
+        for (const q of new Set(positions)) {
+          candidates.push([
+            ...rows.map((r) =>
+              Number(r?.position) > q ? { ...r, position: Number(r.position) + 1 } : r,
+            ),
+            him(q),
+          ]);
+        }
+      }
     }
 
     const seen = new Set<string>();
@@ -214,7 +284,10 @@ export function reconstructDepartedWeeks(input: {
 
   const failed = new Set<string>();
   const chosen: any[][] = [];
+  // Safety cap so odd LALIGA data can never make a request hang: give up and use the frozen table.
+  let budget = 2_000_000;
   const search = (i: number, cum: number[]): boolean => {
+    if (--budget < 0) return false;
     for (let j = 0; j < cum.length; j++) {
       if (cum[j] > target[j]) return false;
     }
@@ -252,6 +325,7 @@ export function buildDebtTimeline(input: {
   points: DebtPoint[];
   totals: DebtEntry[];
   unmatchedFrozenKeys: string[];
+  pairedFrozenKeys: string[];
   historyRebuilt: boolean;
 } {
   const departed = input.departed ?? [];
@@ -264,12 +338,12 @@ export function buildDebtTimeline(input: {
   );
   const active = all.filter((m) => !departedLaligaIds.has(m.managerId));
 
-  const frozen =
-    cutoff === null
-      ? []
-      : [...(input.frozenWeeks ?? [])]
-          .filter((f) => f.week <= cutoff)
-          .sort((a, b) => a.week - b.week);
+  const resolved = resolveFrozenWeeks(
+    cutoff === null ? [] : (input.frozenWeeks ?? []).filter((f) => f.week <= cutoff),
+    active,
+    departed,
+  );
+  const frozen = [...resolved.weeks].sort((a, b) => a.week - b.week);
 
   // Departed manager's amount per jornada when the history was rebuilt (see below).
   const rebuiltDeparted = new Map<number, number>();
@@ -284,7 +358,7 @@ export function buildDebtTimeline(input: {
     if (week >= d.lastWeek) return d.debtCents;
     const value = frozenWeek
       ? frozenCentsOf(frozenWeek, {
-          managerId: d.managerId ?? '',
+          managerId: departedIdOf(d),
           managerName: d.managerName,
         })
       : undefined;
@@ -330,7 +404,7 @@ export function buildDebtTimeline(input: {
     for (const m of active) targets.set(m.managerId, frozenCentsOf(lastFrozen, m) ?? 0);
     targets.set(
       departedId,
-      frozenCentsOf(lastFrozen, { managerId: d.managerId ?? '', managerName: d.managerName }) ??
+      frozenCentsOf(lastFrozen, { managerId: departedId, managerName: d.managerName }) ??
         d.debtCents,
     );
     const weeks = input.finishedWeeks
@@ -406,27 +480,14 @@ export function buildDebtTimeline(input: {
   ];
 
   // Only meaningful once LALIGA's roster is known (an empty roster means the scan found nothing).
-  const known = [
-    ...active,
-    ...departed.map((d) => ({ managerId: d.managerId ?? '', managerName: d.managerName })),
-  ];
-  const unmatchedFrozenKeys =
-    active.length === 0
-      ? []
-      : Array.from(
-          new Set(
-            frozen.flatMap((f) =>
-              Object.keys(f.debtCents).filter(
-                (key) =>
-                  !known.some(
-                    (m) =>
-                      m.managerId === key ||
-                      normalizeName(m.managerName) === normalizeName(key),
-                  ),
-              ),
-            ),
-          ),
-        );
+  const unmatchedFrozenKeys = active.length === 0 ? [] : resolved.unmatched;
+  const pairedFrozenKeys = active.length === 0 ? [] : resolved.paired;
 
-  return { points, totals: sortDebts(totals), unmatchedFrozenKeys, historyRebuilt };
+  return {
+    points,
+    totals: sortDebts(totals),
+    unmatchedFrozenKeys,
+    pairedFrozenKeys,
+    historyRebuilt,
+  };
 }

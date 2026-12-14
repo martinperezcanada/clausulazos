@@ -727,6 +727,28 @@ private async getPlayerDetails(
     return { weeksEvaluated, pendingWeeks, finishedWeeks, managers };
   }
 
+  // Logs how the frozen table was matched to LALIGA's managers, so a name problem is visible in Render.
+  private static logDebtDiagnostics(
+    unmatched: string[],
+    paired: string[],
+    managers: Map<string, { managerId: string; managerName: string }>,
+  ) {
+    if (unmatched.length === 0 && paired.length === 0) return;
+    const laligaNames = Array.from(managers.values())
+      .map((m) => m.managerName)
+      .join(', ');
+    if (paired.length > 0) {
+      console.warn(
+        `[league-debts] Emparejado por descarte: ${paired.join(', ')} (LALIGA: ${laligaNames})`,
+      );
+    }
+    if (unmatched.length > 0) {
+      console.warn(
+        `[league-debts] Sin coincidencia en LALIGA para: ${unmatched.join(', ')} (LALIGA: ${laligaNames})`,
+      );
+    }
+  }
+
   // "Tabla general": current debt per manager. Money rule, tie handling and departed managers in
   // `league-debts.ts` (`buildDebtTimeline`).
   async getLeagueDebts() {
@@ -735,20 +757,21 @@ private async getPlayerDetails(
     const { weeksEvaluated, pendingWeeks, finishedWeeks, managers } =
       await this.scanFinishedWeeks(headers);
 
-    const { totals, unmatchedFrozenKeys } = buildDebtTimeline({
-      finishedWeeks,
-      managers,
-      departed: DEPARTED_MANAGERS,
-      frozenWeeks: FROZEN_WEEKS,
-    });
-    if (unmatchedFrozenKeys.length > 0) {
-      // A name in FROZEN_WEEKS that LALIGA doesn't know: that manager would restart from 0,00€.
-      console.warn(
-        `[league-debts] Sin coincidencia en LALIGA para: ${unmatchedFrozenKeys.join(', ')}`,
-      );
-    }
+    const { totals, unmatchedFrozenKeys, pairedFrozenKeys, historyRebuilt } =
+      buildDebtTimeline({
+        finishedWeeks,
+        managers,
+        departed: DEPARTED_MANAGERS,
+        frozenWeeks: FROZEN_WEEKS,
+      });
+    FantasySyncService.logDebtDiagnostics(unmatchedFrozenKeys, pairedFrozenKeys, managers);
 
-    return { weeksEvaluated, pendingWeeks, managers: totals };
+    return {
+      weeksEvaluated,
+      pendingWeeks,
+      managers: totals,
+      diagnostics: { unmatchedFrozenKeys, pairedFrozenKeys, historyRebuilt },
+    };
   }
 
   // Feeds the "Evolución por jornada" chart: accumulated debt per manager after each finished jornada,
@@ -773,7 +796,7 @@ private async getPlayerDetails(
       );
     }
 
-    return { pendingWeeks, points };
+    return { pendingWeeks, points, historyRebuilt };
   }
 
   // Managers who left the LALIGA league (`DEPARTED_MANAGERS`), with the app account linked to each one

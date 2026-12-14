@@ -30,7 +30,7 @@ void main() {
     });
   });
 
-  testWidgets('la tarjeta muestra calavera, nombre y lo que debe, y no se puede pulsar',
+  testWidgets('la tarjeta muestra calavera y nombre, sin dinero, y no se puede pulsar',
       (tester) async {
     await tester.pumpWidget(const MaterialApp(
       home: Scaffold(
@@ -43,8 +43,9 @@ void main() {
 
     expect(find.text('Pepe'), findsOneWidget);
     expect(find.text('ABANDONÓ LA LIGA'), findsOneWidget);
-    expect(find.textContaining('12,00'), findsOneWidget);
-    expect(find.byType(DepartedSkull), findsOneWidget);
+    // What he owes is only shown in "Tabla general".
+    expect(find.textContaining('12,00'), findsNothing);
+    expect(find.byType(DepartedSkull), findsNWidgets(2)); // avatar + status band
     expect(find.byType(InkWell), findsNothing);
     expect(find.byIcon(Icons.chevron_right_rounded), findsNothing);
   });

@@ -1,5 +1,6 @@
 import {
   buildDebtTimeline,
+  normalizeName,
   reconstructDepartedWeeks,
   computeWeekPayouts,
   DepartedManager,
@@ -39,7 +40,7 @@ describe('league debts', () => {
       team: { manager: { id, managerName: name } },
     });
     const j16 = [
-      named('1', 'alexjl_15', 1),
+      named('1', 'alexj_15', 1),
       named('2', 'espiinosa_20', 2),
       named('3', 'martinillo illo', 3),
       named('4', 'JoseOC7', 4),
@@ -69,7 +70,7 @@ describe('league debts', () => {
       ['JoseOC7', 300, false],
       ['martinillo illo', 275, false],
       ['espiinosa_20', 200, false],
-      ['alexjl_15', 50, false],
+      ['alexj_15', 50, false],
       ['ElMeroRuco', 1200, true],
     ]);
     expect(points.map((p) => p.week)).toEqual([15, 16]);
@@ -271,6 +272,123 @@ describe('league debts', () => {
       });
       expect(result.historyRebuilt).toBe(false);
       expect(totalsById(result.totals)).toEqual({ a: 9999, b: 0, 'departed:ex': 1200 });
+    });
+  });
+
+  describe('real league: names that differ from LALIGA', () => {
+    const names = ['alberto.05', 'Constaneltino', 'JoseOC7', 'martinillo illo', 'espiinosa_20', 'alexj_15'];
+    // How LALIGA might spell them: different case/spaces, and one completely different.
+    const laliga = ['Alberto.05', 'constaneltino', 'JoseOC7', 'Martinillo Illo', 'espiinosa_20', 'Alex JL'];
+    const named = (i: number, position: number) => ({
+      position,
+      team: { manager: { id: `id${i}`, managerName: laliga[i] } },
+    });
+    const roster6 = new Map(laliga.map((n, i) => [`id${i}`, { managerId: `id${i}`, managerName: n }]));
+
+    it('normalizes names ignoring case, accents, spaces and symbols', () => {
+      expect(normalizeName(' Martinillo  Illo ')).toBe(normalizeName('martinillo illo'));
+      expect(normalizeName('alexj-15')).toBe(normalizeName('alexj_15'));
+      expect(normalizeName('Josè')).toBe('jose');
+    });
+
+    it('pairs the one name left over, so alexj_15 keeps his 0,50€', () => {
+      const { totals, unmatchedFrozenKeys, pairedFrozenKeys } = buildDebtTimeline({
+        finishedWeeks: [],
+        managers: roster6,
+        departed: DEPARTED_MANAGERS,
+        frozenWeeks: FROZEN_WEEKS,
+      });
+      expect(unmatchedFrozenKeys).toEqual([]);
+      expect(pairedFrozenKeys).toEqual(['alexj_15']);
+      expect(totals.map((t) => [t.managerName, t.debtCents])).toEqual([
+        ['Alberto.05', 700],
+        ['constaneltino', 650],
+        ['JoseOC7', 300],
+        ['Martinillo Illo', 275],
+        ['espiinosa_20', 200],
+        ['Alex JL', 50],
+        ['ElMeroRuco', 1200],
+      ]);
+    });
+
+    it('rebuilds all 15 jornadas from LALIGA data without ElMeroRuco and adds J16 on top', () => {
+      // A season that ends exactly at the agreed J15 table (positions 7/6/5 pay 1€/0,75€/0,50€).
+      // Each entry: who was 5th, 6th and 7th that jornada (index 6 = ElMeroRuco).
+      const bottom: Array<[number, number, number]> = [
+        [6, 0, 1], [6, 0, 1], [6, 1, 0], [6, 0, 1], [6, 1, 0],
+        [6, 2, 1], [6, 1, 2], [6, 2, 1], [6, 1, 2], [6, 2, 3],
+        [3, 6, 0], [4, 6, 3], [5, 6, 4], [1, 6, 2], [6, 3, 0],
+      ];
+      const ids = [0, 1, 2, 3, 4, 5, 6];
+      const truthWeeks = bottom.map(([fifth, sixth, seventh], w) => {
+        const top = ids.filter((i) => ![fifth, sixth, seventh].includes(i));
+        const order = [...top, fifth, sixth, seventh];
+        return { week: w + 1, order };
+      });
+      // Totals in cents from that season, by index.
+      const totals = ids.map(() => 0);
+      for (const { order } of truthWeeks) {
+        totals[order[6]] += 100;
+        totals[order[5]] += 75;
+        totals[order[4]] += 50;
+      }
+      const frozen = {
+        week: 15,
+        debtCents: Object.fromEntries([
+          ...names.map((n, i) => [n, totals[i]] as [string, number]),
+          ['ElMeroRuco', totals[6]] as [string, number],
+        ]),
+      };
+      // LALIGA today: ElMeroRuco gone, the rest renumbered.
+      const lalWeeks = truthWeeks.map(({ week, order }) => ({
+        week,
+        rows: order.filter((i) => i !== 6).map((i, pos) => named(i, pos + 1)),
+      }));
+      // J16 with 6 managers: id5 last (+1€), id4 penultimate (+0,50€).
+      lalWeeks.push({ week: 16, rows: [0, 1, 2, 3, 4, 5].map((i) => named(i, i + 1)) });
+
+      const result = buildDebtTimeline({
+        finishedWeeks: lalWeeks,
+        managers: roster6,
+        departed: [{ managerName: 'ElMeroRuco', debtCents: totals[6], lastWeek: 15 }],
+        frozenWeeks: [frozen],
+      });
+
+      expect(result.historyRebuilt).toBe(true);
+      expect(result.points.map((p) => p.week)).toEqual(Array.from({ length: 16 }, (_, i) => i + 1));
+      const at = (week: number, id: string) =>
+        result.points.find((p) => p.week === week)!.managers.find((m) => m.managerId === id)!.debtCents;
+      for (let i = 0; i < 6; i++) expect(at(15, `id${i}`)).toBe(totals[i]);
+      expect(at(15, 'departed:elmeroruco')).toBe(totals[6]);
+      expect(at(16, 'id5')).toBe(totals[5] + 100);
+      expect(at(16, 'id4')).toBe(totals[4] + 50);
+      expect(at(16, 'id0')).toBe(totals[0]);
+      // Lines grow over the season instead of jumping straight to J15.
+      expect(at(1, 'departed:elmeroruco')).toBeLessThan(at(15, 'departed:elmeroruco'));
+    });
+
+    it('also rebuilds when ElMeroRuco tied with someone in an old jornada', () => {
+      // 3 managers + him; J1: him tied last with "b" (both position 3 of 4 -> both pay 0,75€? no: 4 rows,
+      // positions 1,2,3,3 -> nobody at 4; 3 = total-1 pays 0,75€ each), J2: plain.
+      const r = (id: string, position: number) => row(id, position);
+      const truth = [
+        { week: 1, rows: [r('a', 1), r('c', 2), r('b', 3), r('x', 3)] },
+        { week: 2, rows: [r('a', 1), r('b', 2), r('c', 3), r('x', 4)] },
+      ];
+      const t = buildDebtTimeline({ finishedWeeks: truth, managers: roster('a', 'b', 'c', 'x') });
+      const table = Object.fromEntries(t.totals.map((e) => [e.managerId, e.debtCents]));
+      const altered = [
+        { week: 1, rows: [r('a', 1), r('c', 2), r('b', 3)] },
+        { week: 2, rows: [r('a', 1), r('b', 2), r('c', 3)] },
+      ];
+      const result = buildDebtTimeline({
+        finishedWeeks: altered,
+        managers: roster('a', 'b', 'c'),
+        departed: [{ managerId: 'x', managerName: 'x', debtCents: table.x, lastWeek: 2 }],
+        frozenWeeks: [{ week: 2, debtCents: table }],
+      });
+      expect(result.historyRebuilt).toBe(true);
+      expect(totalsById(result.totals)).toEqual(table);
     });
   });
 });
