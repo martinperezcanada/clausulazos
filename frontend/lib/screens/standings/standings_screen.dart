@@ -402,14 +402,23 @@ class _PendingWeeksBanner extends StatelessWidget {
 
 /// One line per manager with the accumulated debt after each finished jornada (`GET
 /// /fantasy/debts/history`, same calculation as "Tabla general"). Shown as the header of "Récords y
-/// hitos" (`RecordsTab.header`). Pending and future jornadas are absent from `points`, so the X axis
-/// only shows jornadas that contributed money. A manager who left the league is drawn as a grey dashed
-/// line, only where his amount is known.
-class DebtHistoryChart extends StatelessWidget {
+/// hitos" (`RecordsTab.header`).
+///
+/// Every jornada gets a fixed, comfortable width: with few jornadas the chart fills the card, with many
+/// it scrolls horizontally (opening at the latest one) while the euro axis stays fixed on the left.
+/// Instead of a floating tooltip (which could go off screen), tapping a jornada marks it and the panel
+/// under the chart lists every manager's amount at that jornada and what it added. A manager who left
+/// the league is drawn as a grey dashed line, only where his amount is known.
+class DebtHistoryChart extends StatefulWidget {
   const DebtHistoryChart({super.key, required this.points});
 
   final List<FantasyDebtHistoryPoint> points;
 
+  @override
+  State<DebtHistoryChart> createState() => _DebtHistoryChartState();
+}
+
+class _DebtHistoryChartState extends State<DebtHistoryChart> {
   static const _palette = <Color>[
     AppColors.primaryGreen,
     AppColors.infoBlue,
@@ -428,6 +437,46 @@ class DebtHistoryChart extends StatelessWidget {
   /// Y axis steps, in cents: the first one giving at most 4 grid lines is used, so labels are always
   /// round amounts and never repeat.
   static const _stepsCents = [25, 50, 100, 200, 250, 500, 1000, 2000, 2500, 5000, 10000];
+
+  static const double _chartHeight = 200;
+  static const double _bottomReserved = 24;
+  static const double _topPadding = 10;
+  static const double _axisWidth = 40;
+  static const double _jornadaWidth = 44;
+
+  final _scrollController = ScrollController();
+  int? _selected;
+
+  List<FantasyDebtHistoryPoint> get points => widget.points;
+
+  int get _selectedIndex =>
+      (_selected ?? points.length - 1).clamp(0, points.length - 1);
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) => _scrollToEnd());
+  }
+
+  @override
+  void didUpdateWidget(DebtHistoryChart oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.points.length != points.length) {
+      _selected = null;
+      WidgetsBinding.instance.addPostFrameCallback((_) => _scrollToEnd());
+    }
+  }
+
+  @override
+  void dispose() {
+    _scrollController.dispose();
+    super.dispose();
+  }
+
+  void _scrollToEnd() {
+    if (!mounted || !_scrollController.hasClients) return;
+    _scrollController.jumpTo(_scrollController.position.maxScrollExtent);
+  }
 
   /// Every manager that appears in any point (the roster can change between jornadas): active ones in
   /// their first-seen order, departed ones last.
@@ -471,18 +520,30 @@ class DebtHistoryChart extends StatelessWidget {
       (s) => s * 4 >= maxDebtCents,
       orElse: () => ((maxDebtCents / 4 / 10000).ceil()) * 10000,
     );
-    final maxCents =
-        maxDebtCents <= 0 ? stepCents : (maxDebtCents / stepCents).ceil() * stepCents;
+    final maxCents = maxDebtCents <= 0
+        ? stepCents
+        : (maxDebtCents / stepCents).ceil() * stepCents;
     final maxY = maxCents / 100.0;
     final yInterval = stepCents / 100.0;
+    final selected = _selectedIndex;
 
-    // Keep at most ~8 jornada labels so they never overlap.
-    final xLabelEvery = (points.length / 8).ceil().clamp(1, 1000);
-    final maxX = points.length == 1 ? 1.0 : (points.length - 1).toDouble();
+    const plotHeight = _chartHeight - _bottomReserved;
+    final axisLabels = <Widget>[
+      for (var cents = 0; cents <= maxCents; cents += stepCents)
+        Positioned(
+          right: 6,
+          top: _topPadding + plotHeight * (1 - cents / maxCents) - 6,
+          child: Text(
+            _axisEuros(cents),
+            style: AppTextStyles.mono(
+                fontSize: 9, color: AppColors.textSecondary),
+          ),
+        ),
+    ];
 
     return Container(
       width: double.infinity,
-      padding: const EdgeInsets.fromLTRB(8, 16, 16, 16),
+      padding: const EdgeInsets.fromLTRB(4, 16, 16, 16),
       decoration: BoxDecoration(
         color: AppColors.surface,
         borderRadius: BorderRadius.circular(8),
@@ -491,152 +552,306 @@ class DebtHistoryChart extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Padding(
-            padding: const EdgeInsets.only(left: 12, bottom: 16),
-            child: Text('Evolución por jornada',
-                style: AppTextStyles.headline(fontSize: 14)),
+            padding: const EdgeInsets.only(left: 12, bottom: 12),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Text('Evolución por jornada',
+                      style: AppTextStyles.headline(fontSize: 14)),
+                ),
+                Text(
+                  'Toca una jornada',
+                  style: AppTextStyles.mono(
+                      fontSize: 9, color: AppColors.textSecondary),
+                ),
+              ],
+            ),
           ),
           SizedBox(
-            height: 200,
-            child: LineChart(
-              LineChartData(
-                minX: 0,
-                maxX: maxX,
-                minY: 0,
-                maxY: maxY,
-                clipData: const FlClipData.all(),
-                gridData: FlGridData(
-                  drawVerticalLine: false,
-                  horizontalInterval: yInterval,
-                  getDrawingHorizontalLine: (_) =>
-                      const FlLine(color: AppColors.divider, strokeWidth: 1),
+            height: _chartHeight + _topPadding,
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                SizedBox(
+                  width: _axisWidth,
+                  height: _chartHeight + _topPadding,
+                  child: Stack(clipBehavior: Clip.none, children: axisLabels),
                 ),
-                borderData: FlBorderData(show: false),
-                titlesData: FlTitlesData(
-                  topTitles: const AxisTitles(
-                      sideTitles: SideTitles(showTitles: false)),
-                  rightTitles: const AxisTitles(
-                      sideTitles: SideTitles(showTitles: false)),
-                  leftTitles: AxisTitles(
-                    sideTitles: SideTitles(
-                      showTitles: true,
-                      reservedSize: 40,
-                      interval: yInterval,
-                      getTitlesWidget: (value, meta) {
-                        final cents = (value * 100).round();
-                        if (cents % stepCents != 0) {
-                          return const SizedBox.shrink();
-                        }
-                        return Text(
-                          _axisEuros(cents),
-                          style: AppTextStyles.mono(
-                              fontSize: 9, color: AppColors.textSecondary),
-                        );
-                      },
-                    ),
-                  ),
-                  bottomTitles: AxisTitles(
-                    sideTitles: SideTitles(
-                      showTitles: true,
-                      reservedSize: 22,
-                      interval: 1,
-                      getTitlesWidget: (value, meta) {
-                        final i = value.round();
-                        if ((value - i).abs() > 0.001 ||
-                            i < 0 ||
-                            i >= points.length ||
-                            (i % xLabelEvery != 0 && i != points.length - 1)) {
-                          return const SizedBox.shrink();
-                        }
-                        return Padding(
-                          padding: const EdgeInsets.only(top: 6),
-                          child: Text('J${points[i].week}',
-                              style: AppTextStyles.mono(
-                                  fontSize: 9, color: AppColors.textSecondary)),
-                        );
-                      },
-                    ),
-                  ),
-                ),
-                lineTouchData: LineTouchData(
-                  touchTooltipData: LineTouchTooltipData(
-                    getTooltipColor: (_) => AppColors.surfaceElevated,
-                    fitInsideHorizontally: true,
-                    fitInsideVertically: true,
-                    getTooltipItems: (spots) => spots.map((s) {
-                      final manager = managers[s.barIndex];
-                      final name = manager.departed
-                          ? '${manager.managerName} (abandonó)'
-                          : manager.managerName;
-                      return LineTooltipItem(
-                        '$name\n${DebtFormatter.format((s.y * 100).round())}',
-                        AppTextStyles.mono(
-                          fontSize: 11,
-                          fontWeight: FontWeight.w700,
-                          color: colorOf(s.barIndex),
+                Expanded(
+                  child: LayoutBuilder(
+                    builder: (context, constraints) {
+                      final width = (points.length * _jornadaWidth)
+                          .clamp(constraints.maxWidth, double.infinity);
+                      return SingleChildScrollView(
+                        controller: _scrollController,
+                        scrollDirection: Axis.horizontal,
+                        child: Padding(
+                          padding: const EdgeInsets.only(top: _topPadding),
+                          child: SizedBox(
+                            width: width,
+                            height: _chartHeight,
+                            child: _buildChart(
+                                managers, colorOf, maxY, yInterval, selected),
+                          ),
                         ),
                       );
-                    }).toList(),
+                    },
                   ),
                 ),
-                lineBarsData: [
-                  for (var mi = 0; mi < managers.length; mi++)
-                    LineChartBarData(
-                      spots: [
-                        for (var pi = 0; pi < points.length; pi++)
-                          switch (_debtCentsAt(pi, managers[mi].managerId)) {
-                            null => FlSpot.nullSpot,
-                            final cents => FlSpot(pi.toDouble(), cents / 100.0),
-                          },
-                      ],
-                      isCurved: false,
-                      color: colorOf(mi),
-                      barWidth: managers[mi].departed ? 1.5 : 2,
-                      dashArray: managers[mi].departed ? const [4, 4] : null,
-                      dotData: FlDotData(
-                        show: points.length <= 20,
-                        getDotPainter: (spot, percent, bar, index) =>
-                            FlDotCirclePainter(
-                                radius: 2.5,
-                                color: bar.color ?? AppColors.primaryGreen,
-                                strokeWidth: 0),
-                      ),
-                      belowBarData: BarAreaData(show: false),
-                    ),
-                ],
-              ),
+              ],
             ),
           ),
           const SizedBox(height: 14),
           Padding(
             padding: const EdgeInsets.only(left: 12),
-            child: Wrap(
-              spacing: 14,
-              runSpacing: 6,
-              children: [
+            child: _JornadaDetail(
+              week: points[selected].week,
+              rows: [
                 for (var mi = 0; mi < managers.length; mi++)
-                  Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      if (managers[mi].departed)
-                        const DepartedSkull(size: 11)
-                      else
-                        Container(
-                          width: 8,
-                          height: 8,
-                          decoration: BoxDecoration(
-                              shape: BoxShape.circle, color: colorOf(mi)),
-                        ),
-                      const SizedBox(width: 6),
-                      Text(
-                        managers[mi].managerName,
-                        style: AppTextStyles.mono(
-                            fontSize: 10, color: AppColors.textSecondary),
-                      ),
-                    ],
-                  ),
+                  if (_debtCentsAt(selected, managers[mi].managerId)
+                      case final cents?)
+                    _JornadaDetailRow(
+                      manager: managers[mi],
+                      color: colorOf(mi),
+                      cents: cents,
+                      addedCents: selected == 0
+                          ? cents
+                          : cents -
+                              (_debtCentsAt(
+                                      selected - 1, managers[mi].managerId) ??
+                                  cents),
+                    ),
               ],
             ),
           ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildChart(
+    List<FantasyDebt> managers,
+    Color Function(int) colorOf,
+    double maxY,
+    double yInterval,
+    int selected,
+  ) {
+    const half = _jornadaWidth / 2;
+    return LineChart(
+      LineChartData(
+        minX: -0.5,
+        maxX: points.length - 0.5,
+        minY: 0,
+        maxY: maxY,
+        clipData: const FlClipData.all(),
+        gridData: FlGridData(
+          drawVerticalLine: false,
+          horizontalInterval: yInterval,
+          getDrawingHorizontalLine: (_) =>
+              const FlLine(color: AppColors.divider, strokeWidth: 1),
+        ),
+        extraLinesData: ExtraLinesData(
+          verticalLines: [
+            VerticalLine(
+              x: selected.toDouble(),
+              color: AppColors.textSecondary.withValues(alpha: 0.5),
+              strokeWidth: 1,
+              dashArray: const [3, 3],
+            ),
+          ],
+        ),
+        borderData: FlBorderData(show: false),
+        titlesData: FlTitlesData(
+          topTitles:
+              const AxisTitles(sideTitles: SideTitles(showTitles: false)),
+          rightTitles:
+              const AxisTitles(sideTitles: SideTitles(showTitles: false)),
+          leftTitles:
+              const AxisTitles(sideTitles: SideTitles(showTitles: false)),
+          bottomTitles: AxisTitles(
+            sideTitles: SideTitles(
+              showTitles: true,
+              reservedSize: _bottomReserved,
+              interval: 1,
+              getTitlesWidget: (value, meta) {
+                final i = value.round();
+                if ((value - i).abs() > 0.001 || i < 0 || i >= points.length) {
+                  return const SizedBox.shrink();
+                }
+                final isSelected = i == selected;
+                return Padding(
+                  padding: const EdgeInsets.only(top: 6),
+                  child: Text(
+                    'J${points[i].week}',
+                    style: AppTextStyles.mono(
+                      fontSize: 9,
+                      fontWeight:
+                          isSelected ? FontWeight.w700 : FontWeight.w400,
+                      color: isSelected
+                          ? AppColors.textPrimary
+                          : AppColors.textSecondary,
+                    ),
+                  ),
+                );
+              },
+            ),
+          ),
+        ),
+        lineTouchData: LineTouchData(
+          touchSpotThreshold: half,
+          // No floating tooltip: the selected jornada is shown in the panel below the chart.
+          touchTooltipData: LineTouchTooltipData(
+            getTooltipColor: (_) => Colors.transparent,
+            getTooltipItems: (spots) => spots.map((_) => null).toList(),
+          ),
+          getTouchedSpotIndicator: (bar, indexes) => indexes
+              .map((_) => const TouchedSpotIndicatorData(
+                    FlLine(color: Colors.transparent, strokeWidth: 0),
+                    FlDotData(show: false),
+                  ))
+              .toList(),
+          touchCallback: (event, response) {
+            final spots = response?.lineBarSpots;
+            if (spots == null || spots.isEmpty) return;
+            if (event is FlTapUpEvent ||
+                event is FlPanUpdateEvent ||
+                event is FlLongPressMoveUpdate ||
+                event is FlPointerHoverEvent) {
+              final index = spots.first.x.round();
+              if (index != _selected) setState(() => _selected = index);
+            }
+          },
+        ),
+        lineBarsData: [
+          for (var mi = 0; mi < managers.length; mi++)
+            LineChartBarData(
+              spots: [
+                for (var pi = 0; pi < points.length; pi++)
+                  switch (_debtCentsAt(pi, managers[mi].managerId)) {
+                    null => FlSpot.nullSpot,
+                    final cents => FlSpot(pi.toDouble(), cents / 100.0),
+                  },
+              ],
+              isCurved: false,
+              color: colorOf(mi),
+              barWidth: managers[mi].departed ? 1.5 : 2,
+              dashArray: managers[mi].departed ? const [4, 4] : null,
+              dotData: FlDotData(
+                getDotPainter: (spot, percent, bar, index) =>
+                    FlDotCirclePainter(
+                  radius: index == selected ? 4 : 2.5,
+                  color: bar.color ?? AppColors.primaryGreen,
+                  strokeWidth: index == selected ? 1.5 : 0,
+                  strokeColor: AppColors.surface,
+                ),
+              ),
+              belowBarData: BarAreaData(show: false),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+class _JornadaDetailRow {
+  const _JornadaDetailRow({
+    required this.manager,
+    required this.color,
+    required this.cents,
+    required this.addedCents,
+  });
+
+  final FantasyDebt manager;
+  final Color color;
+  final int cents;
+  final int addedCents;
+}
+
+/// Fixed panel under the chart with the selected jornada: every manager's accumulated amount (highest
+/// first, departed last) and what that jornada added.
+class _JornadaDetail extends StatelessWidget {
+  const _JornadaDetail({required this.week, required this.rows});
+
+  final int week;
+  final List<_JornadaDetailRow> rows;
+
+  @override
+  Widget build(BuildContext context) {
+    final sorted = [...rows]..sort((a, b) {
+        if (a.manager.departed != b.manager.departed) {
+          return a.manager.departed ? 1 : -1;
+        }
+        return b.cents.compareTo(a.cents);
+      });
+
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: AppColors.surfaceElevated,
+        borderRadius: BorderRadius.circular(8),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            'JORNADA $week',
+            style: AppTextStyles.mono(
+                    fontSize: 10,
+                    fontWeight: FontWeight.w700,
+                    color: AppColors.textSecondary)
+                .copyWith(letterSpacing: 1),
+          ),
+          const SizedBox(height: 8),
+          for (final row in sorted)
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 3),
+              child: Row(
+                children: [
+                  SizedBox(
+                    width: 14,
+                    child: row.manager.departed
+                        ? const DepartedSkull(size: 12)
+                        : Container(
+                            width: 8,
+                            height: 8,
+                            decoration: BoxDecoration(
+                                shape: BoxShape.circle, color: row.color),
+                          ),
+                  ),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      row.manager.managerName,
+                      overflow: TextOverflow.ellipsis,
+                      style: AppTextStyles.body(
+                          fontSize: 12,
+                          color: row.manager.departed
+                              ? DepartedStyle.mutedText
+                              : AppColors.textPrimary),
+                    ),
+                  ),
+                  if (row.addedCents > 0)
+                    Padding(
+                      padding: const EdgeInsets.only(right: 10),
+                      child: Text(
+                        '+${DebtFormatter.format(row.addedCents)}',
+                        style: AppTextStyles.mono(
+                            fontSize: 10, color: AppColors.dangerRed),
+                      ),
+                    ),
+                  Text(
+                    DebtFormatter.format(row.cents),
+                    style: AppTextStyles.mono(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w700,
+                        color: row.manager.departed
+                            ? DepartedStyle.text
+                            : row.color),
+                  ),
+                ],
+              ),
+            ),
         ],
       ),
     );
